@@ -456,20 +456,21 @@ object NotificationHelper {
         ensureLiveTrackingChannelCreated(context)
         val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
-        val speedText = String.format(Locale.US, "%.1f км/ч", speedKmh)
+        val knots = speedKmh / 1.852
+        val speedText = String.format(Locale.US, "%.1f км/ч (%.1f узлов)", speedKmh, knots)
         val waveText = String.format(Locale.US, "%.1f м", waveHeightMeters)
         val windText = String.format(Locale.US, "%.0f км/ч", windSpeedKmH)
         val tempText = String.format(Locale.US, "%+.0f°C", tempC)
 
         val cleanLoc = sanitizeLocation(locationName)
-        val title = "GeoShtorm • $cleanLoc"
-        val content = "⚡ $speedText • 🌡️ $tempText $weatherDesc • 🌊 $waveText • 💨 $windText"
+        val title = "⚡ $speedText"
+        val content = "🌊 Волны: $waveText • 💨 $windText • 🌡️ $tempText $weatherDesc"
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID_LIVE_TRACKING)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(title)
             .setContentText(content)
-            .setStyle(NotificationCompat.BigTextStyle().bigText("$content\nАвтоматическое точное отслеживание параметров моря и скорости движения."))
+            .setStyle(NotificationCompat.BigTextStyle().bigText("$content\n📍 $cleanLoc • Фоновый мониторинг скорости и волн."))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)

@@ -308,9 +308,10 @@ class MarineViewModel(application: Application) : AndroidViewModel(application) 
             if (fastLoc != null) {
                 val fastResolvedName = locationHelper.resolveLocationName(fastLoc.latitude, fastLoc.longitude, lang)
                 settingsRepository.updateLastGpsLocation(fastLoc.latitude, fastLoc.longitude, fastResolvedName)
+                val isFastLocFresh = (System.currentTimeMillis() - fastLoc.time) <= 10_000L
                 _uiState.update {
                     it.copy(
-                        userGpsLocation = fastLoc,
+                        userGpsLocation = if (isFastLocFresh) fastLoc else it.userGpsLocation,
                         selectedLatitude = fastLoc.latitude,
                         selectedLongitude = fastLoc.longitude,
                         selectedLocationName = fastResolvedName
@@ -320,7 +321,7 @@ class MarineViewModel(application: Application) : AndroidViewModel(application) 
                     DeviceUserRepository.getInstance(getApplication()).updateMyLocation(
                         fastLoc.latitude,
                         fastLoc.longitude,
-                        (fastLoc.speed * 3.6).toDouble(),
+                        0.0,
                         fastLoc.bearing.toDouble()
                     )
                 }
@@ -485,6 +486,15 @@ class MarineViewModel(application: Application) : AndroidViewModel(application) 
                             errorMessage = null
                         )
                     }
+
+                    com.example.service.BackgroundSpeedTrackerService.updateMarineContext(
+                        locationName = report.locationName,
+                        waveHeightMeters = report.wave.heightMeters,
+                        waveDirectionCompass = report.wave.directionCompass,
+                        windSpeedKmH = report.wind.speedKmH,
+                        temperatureC = report.weather.temperatureC,
+                        weatherDesc = report.weather.weatherDescriptionRu
+                    )
 
                     if (!_uiState.value.isUsingGps) {
                         settingsRepository.updateManualLocation(lat, lon, report.locationName)

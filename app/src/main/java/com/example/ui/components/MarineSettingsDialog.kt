@@ -337,7 +337,7 @@ fun MarineSettingsDialog(
                                     Text("⚡", fontSize = 18.sp)
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        text = "Скорость и фоновый GPS-трекер",
+                                        text = "Фоновый режим (скорость и волны)",
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 14.sp,
                                         color = Color.White
@@ -361,7 +361,7 @@ fun MarineSettingsDialog(
 
                             Spacer(modifier = Modifier.height(12.dp))
 
-                            // Switch: Background Speed Tracking Mode
+                            // Switch: Background Speed & Waves Tracking Mode
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -369,13 +369,13 @@ fun MarineSettingsDialog(
                             ) {
                                 Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                                     Text(
-                                        text = "Фоновый режим скорости",
+                                        text = "Фоновый режим скорости и волн",
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 13.sp,
                                         color = Color.White
                                     )
                                     Text(
-                                        text = "Показывает скорость (км/ч и узлы), одометр и шаги в шторке и на экране блокировки без засыпания GPS",
+                                        text = "Показывает скорость (0.0 при стоянке, км/ч и узлы) и высоту волн ниже скорости в шторке и на экране блокировки",
                                         fontSize = 11.sp,
                                         color = Color(0xFFB0BEC5)
                                     )

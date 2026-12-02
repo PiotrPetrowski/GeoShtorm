@@ -283,12 +283,16 @@ fun MarineMapView(
         }
     }
 
-    // Digital clock
+    // Digital clock & stationary idle-speed decay watchdog
     var currentTimeString by remember { mutableStateOf("00:00:00") }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(activeMovementTracker) {
         val sdf = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
         while (isActive) {
             currentTimeString = sdf.format(Date())
+            if (activeMovementTracker.decayIfIdle(4500L)) {
+                currentSpeedKmh = 0.0
+                onMovementUpdate?.invoke(0.0, traveledDistanceMeters, stepCount)
+            }
             delay(1000)
         }
     }

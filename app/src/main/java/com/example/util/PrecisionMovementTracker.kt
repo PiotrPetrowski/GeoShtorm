@@ -6,6 +6,8 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.location.Location
+import android.location.LocationManager
+import android.os.Build
 import org.osmdroid.util.GeoPoint
 import kotlin.math.abs
 import kotlin.math.max
@@ -35,11 +37,11 @@ data class MovementUpdate(
  * Ultra-precise GPS Navigation Speedometer, Distance Odometer & Calibrated Step Counter.
  *
  * Accuracy Highlights:
- * 1. Speed is 100% computed from high-precision GPS satellite Doppler velocity and real coordinate delta.
- * 2. Strict stationary deadband eliminates GPS wander jitter when standing or sitting still (shows rock-solid 0.0 km/h).
- * 3. Step counter prioritizes official Android hardware step counter chip (Sensor.TYPE_STEP_COUNTER / DETECTOR),
- *    and never uses noisy raw accelerometers that cause false hundreds of steps.
- * 4. Step counts never fabricate or override true GPS navigation speed.
+ * 1. Guaranteed 0.0 km/h on startup, after odometer reset, and whenever stationary.
+ * 2. Ignores stale cached GPS fixes, IP geolocation fixes, and coarse cell/Wi-Fi network jumps.
+ * 3. Requires sustained physical displacement outside the stationary jitter radius (or consecutive
+ *    high-accuracy Doppler fixes) before raising speed above 0.0 km/h.
+ * 4. Automatically decays speed back to 0.0 km/h if movement stops or GPS updates pause.
  */
 class PrecisionMovementTracker : SensorEventListener {
 
@@ -47,11 +49,14 @@ class PrecisionMovementTracker : SensorEventListener {
     private var smoothedLon: Double? = null
     private var lastValidLocation: Location? = null
     private var lastRecordedTimeMs: Long = 0L
+    private var lastMovingTimeMs: Long = 0L
 
     // Stationary anchor to suppress GPS jitter when user is standing or sitting still
     private var stationaryAnchorLat: Double? = null
     private var stationaryAnchorLon: Double? = null
     private var isStationary: Boolean = true
+    private var consecutiveMovingFixes: Int = 0
+    private var consecutiveStationaryFixes: Int = 0
 
     // True GPS accumulated distance
     private var accumulatedDistanceMeters: Double = 0.0
@@ -93,9 +98,6 @@ class PrecisionMovementTracker : SensorEventListener {
             }
         }
 
-        // NOTE: We deliberately DO NOT register raw Accelerometer for steps!
-        // Raw accelerometer without dedicated ML produces wild false counts (e.g. 220 steps on 10 steps).
-        // If hardware step sensor is absent, steps are calculated accurately from true GPS distance walked.
         hasHardwareStepSensor = false
     }
 
@@ -133,6 +135,22 @@ class PrecisionMovementTracker : SensorEventListener {
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
 
+    /**
+     * Resets instantaneous speed cleanly to 0.0 km/h while preserving odometer totals.
+     * Used on service/session startup so initial speed is always strictly zero.
+     */
+    fun resetSpeedOnly() {
+        smoothedSpeedKmh = 0.0
+        isStationary = true
+        consecutiveMovingFixes = 0
+        consecutiveStationaryFixes = 0
+        lastValidLocation = null
+        lastRecordedTimeMs = 0L
+        lastMovingTimeMs = 0L
+        stationaryAnchorLat = smoothedLat
+        stationaryAnchorLon = smoothedLon
+    }
+
     fun resetOdometer() {
         accumulatedDistanceMeters = 0.0
         accumulatedWalkingDistanceMeters = 0.0
@@ -140,10 +158,27 @@ class PrecisionMovementTracker : SensorEventListener {
         initialHardwareStepCounter = -1
         totalHardwareSteps = 0
         detectorStepCount = 0
-        smoothedSpeedKmh = 0.0
-        stationaryAnchorLat = smoothedLat
-        stationaryAnchorLon = smoothedLon
-        isStationary = true
+        resetSpeedOnly()
+    }
+
+    /**
+     * Zeroes speed if no real movement has been observed within [maxIdleMs].
+     * Returns true if speed transitioned from non-zero to 0.0.
+     */
+    fun decayIfIdle(maxIdleMs: Long = 4500L): Boolean {
+        if (smoothedSpeedKmh > 0.0 && lastMovingTimeMs > 0L) {
+            val idleMs = System.currentTimeMillis() - lastMovingTimeMs
+            if (idleMs >= maxIdleMs) {
+                smoothedSpeedKmh = 0.0
+                isStationary = true
+                consecutiveMovingFixes = 0
+                consecutiveStationaryFixes = 0
+                stationaryAnchorLat = smoothedLat
+                stationaryAnchorLon = smoothedLon
+                return true
+            }
+        }
+        return false
     }
 
     fun clearTrackHistory() {
@@ -165,48 +200,74 @@ class PrecisionMovementTracker : SensorEventListener {
             val hw = if (totalHardwareSteps > 0) totalHardwareSteps else detectorStepCount
             if (hw > 0) return hw
         }
-        // GPS-calibrated fallback: 1 human step = ~0.74 meters
         return (accumulatedWalkingDistanceMeters / 0.74).toInt()
     }
 
+    private fun currentSnapshot(accuracy: Double, isGpsActive: Boolean = true): MovementUpdate {
+        return MovementUpdate(
+            currentLatitude = smoothedLat ?: 0.0,
+            currentLongitude = smoothedLon ?: 0.0,
+            smoothedSpeedKmh = smoothedSpeedKmh,
+            bearing = currentBearing,
+            totalTraveledMeters = accumulatedDistanceMeters,
+            stepCount = getTotalSteps(),
+            isGpsActive = isGpsActive,
+            accuracyMeters = accuracy,
+            trackPoints = getTrackPoints(),
+            arrowPoints = getArrowPoints()
+        )
+    }
+
     /**
-     * Processes a new raw GPS fix through ultra-precise satellite Doppler velocity,
+     * Processes a new raw GPS fix through satellite Doppler velocity,
      * displacement gating, and stationary anti-wander filtering.
      */
     fun processLocation(rawLoc: Location): MovementUpdate {
         val now = System.currentTimeMillis()
-        val accuracy = if (rawLoc.hasAccuracy()) rawLoc.accuracy.toDouble() else 8.0
+        val accuracy = if (rawLoc.hasAccuracy() && rawLoc.accuracy > 0f) rawLoc.accuracy.toDouble() else 12.0
 
-        // Discard fixes with excessive inaccuracy if we already have a lock
-        if (accuracy > 35.0 && smoothedLat != null) {
-            return MovementUpdate(
+        // Reject stale cached fixes (> 12 seconds old) so cached locations never produce fake startup speed
+        val fixAgeMs = if (rawLoc.time > 0L) now - rawLoc.time else 0L
+        if (fixAgeMs > 12_000L) {
+            if (smoothedLat == null || smoothedLon == null) {
+                smoothedLat = rawLoc.latitude
+                smoothedLon = rawLoc.longitude
+                stationaryAnchorLat = rawLoc.latitude
+                stationaryAnchorLon = rawLoc.longitude
+            }
+            decayIfIdle()
+            return currentSnapshot(accuracy, isGpsActive = false).copy(
                 currentLatitude = smoothedLat ?: rawLoc.latitude,
-                currentLongitude = smoothedLon ?: rawLoc.longitude,
-                smoothedSpeedKmh = smoothedSpeedKmh,
-                bearing = currentBearing,
-                totalTraveledMeters = accumulatedDistanceMeters,
-                stepCount = getTotalSteps(),
-                isGpsActive = true,
-                accuracyMeters = accuracy,
-                trackPoints = getTrackPoints(),
-                arrowPoints = getArrowPoints()
+                currentLongitude = smoothedLon ?: rawLoc.longitude
             )
         }
 
-        // Ignore rapid duplicate updates arriving in less than 250ms
-        if (lastRecordedTimeMs > 0 && (now - lastRecordedTimeMs) < 250) {
-            return MovementUpdate(
+        // Ignore coarse IP geolocation or coarse Wi-Fi/Cell network jumps for speed calculation
+        val isCoarseProvider = rawLoc.provider == "ip_geolocation" ||
+            (rawLoc.provider == LocationManager.NETWORK_PROVIDER && accuracy > 18.0)
+        if (isCoarseProvider) {
+            if (smoothedLat == null || smoothedLon == null) {
+                smoothedLat = rawLoc.latitude
+                smoothedLon = rawLoc.longitude
+                stationaryAnchorLat = rawLoc.latitude
+                stationaryAnchorLon = rawLoc.longitude
+            }
+            decayIfIdle()
+            return currentSnapshot(accuracy, isGpsActive = false).copy(
                 currentLatitude = smoothedLat ?: rawLoc.latitude,
-                currentLongitude = smoothedLon ?: rawLoc.longitude,
-                smoothedSpeedKmh = smoothedSpeedKmh,
-                bearing = currentBearing,
-                totalTraveledMeters = accumulatedDistanceMeters,
-                stepCount = getTotalSteps(),
-                isGpsActive = true,
-                accuracyMeters = accuracy,
-                trackPoints = getTrackPoints(),
-                arrowPoints = getArrowPoints()
+                currentLongitude = smoothedLon ?: rawLoc.longitude
             )
+        }
+
+        // Discard fixes with excessive inaccuracy once we already have a lock
+        if (accuracy > 28.0 && smoothedLat != null) {
+            decayIfIdle()
+            return currentSnapshot(accuracy)
+        }
+
+        // Ignore rapid duplicate updates arriving in less than 250ms
+        if (lastRecordedTimeMs > 0L && (now - lastRecordedTimeMs) < 250L) {
+            return currentSnapshot(accuracy)
         }
 
         // 1. Position Filtering (Adaptive EMA weighted by accuracy)
@@ -237,10 +298,11 @@ class PrecisionMovementTracker : SensorEventListener {
         var calculatedBearing = currentBearing
         var stepDeltaMeters = 0.0
 
-        if (lastValidLocation != null) {
+        val prevValidLoc = lastValidLocation
+        if (prevValidLoc != null && lastRecordedTimeMs > 0L) {
             val dtSec = max(0.3, (now - lastRecordedTimeMs) / 1000.0)
 
-            // Distance from stationary anchor to detect true breakout
+            // Distance from stationary anchor to detect real departure from static bubble
             val anchorDistResults = FloatArray(1)
             Location.distanceBetween(
                 stationaryAnchorLat ?: filteredLat,
@@ -253,74 +315,116 @@ class PrecisionMovementTracker : SensorEventListener {
             // Distance from previous valid position
             val distResults = FloatArray(1)
             Location.distanceBetween(
-                lastValidLocation!!.latitude, lastValidLocation!!.longitude,
+                prevValidLoc.latitude, prevValidLoc.longitude,
                 filteredLat, filteredLon,
                 distResults
             )
             val rawDelta = distResults[0].toDouble()
 
-            // Satellite Doppler Speed directly from GNSS receiver (m/s -> km/h)
-            val hasNativeSpeed = rawLoc.hasSpeed() && rawLoc.speed >= 0.0f
+            // Satellite Doppler Speed directly from GNSS receiver (m/s -> km/h), filtered for valid speed accuracy
+            val hasReliableSpeedAccuracy = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && rawLoc.hasSpeedAccuracy()) {
+                rawLoc.speedAccuracyMetersPerSecond <= 2.5f
+            } else {
+                true
+            }
+            val hasNativeSpeed = rawLoc.hasSpeed() && rawLoc.speed >= 0.0f && hasReliableSpeedAccuracy
             val nativeSpeedKmh = if (hasNativeSpeed) (rawLoc.speed * 3.6).toDouble() else 0.0
 
             // Calculated displacement speed (km/h)
-            val displacementSpeedKmh = if (dtSec in 0.3..6.0 && rawDelta >= 1.0) {
+            val displacementSpeedKmh = if (dtSec in 0.3..8.0 && rawDelta >= 1.2) {
                 (rawDelta / dtSec) * 3.6
             } else 0.0
 
-            // GPS Static Jitter Radius (wander radius while standing/sitting)
-            val stationaryJitterRadius = max(3.5, accuracy * 0.5).coerceAtMost(18.0)
+            // Physical plausibility cap (200 km/h max)
+            val validDisplacementKmh = if (displacementSpeedKmh <= 200.0) displacementSpeedKmh else 0.0
 
-            // Stationary detection: Doppler speed < 0.7 km/h AND displacement within jitter bubble
-            val isGpsStationary = if (hasNativeSpeed) {
-                nativeSpeedKmh < 0.8 && distFromAnchor < stationaryJitterRadius
+            // Stationary bubble radius scaled to GPS accuracy (minimum 5.0m to absorb GNSS drift)
+            val stationaryJitterRadius = max(5.0, accuracy * 0.65).coerceIn(5.0, 22.0)
+
+            if (isStationary) {
+                // Require genuine real-world movement (displacement outside jitter bubble OR strong consecutive Doppler with delta)
+                val movedOutsideBubble = distFromAnchor >= stationaryJitterRadius && validDisplacementKmh >= 1.2
+                val strongConsecutiveDoppler = hasNativeSpeed && nativeSpeedKmh >= 2.2 && accuracy <= 15.0 && rawDelta >= 0.8
+
+                if (movedOutsideBubble || strongConsecutiveDoppler) {
+                    consecutiveMovingFixes++
+                } else {
+                    consecutiveMovingFixes = 0
+                }
+
+                // Require at least 2 consecutive moving fixes before leaving 0.0 km/h
+                if (consecutiveMovingFixes < 2) {
+                    smoothedSpeedKmh = 0.0
+                    stepDeltaMeters = 0.0
+                    isStationary = true
+                } else {
+                    // Confirmed breakout from stationary -> Moving!
+                    isStationary = false
+                    consecutiveStationaryFixes = 0
+                    lastMovingTimeMs = now
+                    stationaryAnchorLat = filteredLat
+                    stationaryAnchorLon = filteredLon
+
+                    val targetSpeed = when {
+                        hasNativeSpeed && nativeSpeedKmh >= 1.0 && accuracy <= 20.0 -> nativeSpeedKmh.coerceAtMost(200.0)
+                        validDisplacementKmh >= 1.2 -> validDisplacementKmh
+                        else -> 0.0
+                    }
+
+                    smoothedSpeedKmh = targetSpeed
+                    if (smoothedSpeedKmh <= 0.0) {
+                        isStationary = true
+                        consecutiveMovingFixes = 0
+                    }
+                }
             } else {
-                displacementSpeedKmh < 1.0 && distFromAnchor < stationaryJitterRadius
+                // Currently moving: check if user has slowed to a stop
+                val instantSpeed = when {
+                    hasNativeSpeed && accuracy <= 20.0 -> nativeSpeedKmh.coerceAtMost(200.0)
+                    else -> validDisplacementKmh
+                }
+
+                val looksStopped = instantSpeed < 0.7 ||
+                    (instantSpeed < 1.2 && rawDelta < 1.0 && distFromAnchor < stationaryJitterRadius)
+
+                if (looksStopped) {
+                    consecutiveStationaryFixes++
+                    if (instantSpeed < 0.4 || consecutiveStationaryFixes >= 2) {
+                        isStationary = true
+                        smoothedSpeedKmh = 0.0
+                        consecutiveMovingFixes = 0
+                        stationaryAnchorLat = filteredLat
+                        stationaryAnchorLon = filteredLon
+                    } else {
+                        smoothedSpeedKmh = (smoothedSpeedKmh * 0.5).coerceAtLeast(0.0)
+                    }
+                } else {
+                    consecutiveStationaryFixes = 0
+                    lastMovingTimeMs = now
+                    stationaryAnchorLat = filteredLat
+                    stationaryAnchorLon = filteredLon
+
+                    val speedDelta = instantSpeed - smoothedSpeedKmh
+                    smoothedSpeedKmh = (smoothedSpeedKmh + speedDelta * 0.75).coerceAtLeast(0.0)
+                }
             }
 
-            if (isGpsStationary) {
-                isStationary = true
-                smoothedSpeedKmh = 0.0
-                stepDeltaMeters = 0.0
-            } else {
-                // Breakout from stationary -> Moving!
-                isStationary = false
-                stationaryAnchorLat = filteredLat
-                stationaryAnchorLon = filteredLon
-
-                // Determine target navigation speed
-                val targetSpeed = if (hasNativeSpeed && nativeSpeedKmh >= 0.7) {
-                    nativeSpeedKmh
-                } else if (displacementSpeedKmh >= 0.8) {
-                    displacementSpeedKmh.coerceAtMost(190.0)
-                } else {
-                    0.0
-                }
-
-                // Smooth responsive transition
-                if (targetSpeed > 0.0) {
-                    val speedDelta = targetSpeed - smoothedSpeedKmh
-                    smoothedSpeedKmh = (smoothedSpeedKmh + speedDelta * 0.80).coerceAtLeast(0.0)
-                } else {
-                    smoothedSpeedKmh = 0.0
-                }
-
-                // Accumulate true GPS distance (filter physical anomalies > 200 km/h)
+            // Accumulate distance & bearing only while confirmed moving
+            if (!isStationary && smoothedSpeedKmh >= 0.8) {
                 val maxPhysicalDelta = dtSec * 60.0 // 216 km/h max
                 if (rawDelta in 1.2..maxPhysicalDelta) {
                     accumulatedDistanceMeters += rawDelta
                     stepDeltaMeters = rawDelta
 
-                    // Track walking distance for GPS-calibrated step counter when walking (1.0 .. 7.5 km/h)
+                    // Track walking distance for GPS-calibrated step counter (1.0 .. 7.5 km/h)
                     if (smoothedSpeedKmh in 1.0..7.5) {
                         accumulatedWalkingDistanceMeters += rawDelta
                     }
                 }
 
-                // Update bearing from physical displacement
                 if (rawDelta >= 1.5) {
                     calculatedBearing = FishingNavigationEngine.calculateBearing(
-                        lastValidLocation!!.latitude, lastValidLocation!!.longitude,
+                        prevValidLoc.latitude, prevValidLoc.longitude,
                         filteredLat, filteredLon
                     )
                     currentBearing = calculatedBearing
@@ -329,7 +433,11 @@ class PrecisionMovementTracker : SensorEventListener {
                 }
             }
         } else {
-            // First valid location fix
+            // First fresh valid location fix: speed MUST remain strictly 0.0 km/h
+            smoothedSpeedKmh = 0.0
+            isStationary = true
+            consecutiveMovingFixes = 0
+            consecutiveStationaryFixes = 0
             if (rawLoc.hasBearing() && rawLoc.bearing != 0.0f) {
                 currentBearing = rawLoc.bearing.toDouble()
             }

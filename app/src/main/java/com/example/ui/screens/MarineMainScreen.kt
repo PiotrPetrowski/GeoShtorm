@@ -160,6 +160,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import android.graphics.BitmapFactory
 import android.util.Base64
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import com.example.data.model.FishBiome
 import com.example.data.model.MarineHotspot
@@ -304,6 +306,16 @@ fun MarineMainScreen(
         }
     }
 
+    // Idle decay watchdog when map tab is hidden so speed always returns cleanly to 0.0 when stationary
+    LaunchedEffect(movementTracker, selectedTab) {
+        while (isActive) {
+            delay(1500L)
+            if (selectedTab != MarineAppTab.MAP_WAVES && movementTracker.decayIfIdle(4500L)) {
+                currentSpeedKmh = 0.0
+            }
+        }
+    }
+
     var showSpeedDetailsDialog by remember { mutableStateOf(false) }
 
     // Cancel all notifications if notifications are disabled
@@ -378,25 +390,40 @@ fun MarineMainScreen(
         currentSpeedKmh = 0.0
     }
 
-    // Background tracking mode for live weather, waves and speed in status bar / lockscreen
+    // Background tracking mode for live speed + waves below speed in status bar / lockscreen
     LaunchedEffect(
         uiState.settings.notificationsEnabled,
         bgSpeedTrackerState.isRunning,
         displaySpeedKmh,
         effectiveWaveHeight,
+        effectiveWaveDirection,
         effectiveTemperatureC,
         effectiveWeatherCode,
         effectiveWindSpeed,
-        uiState.selectedLocationName
+        uiState.selectedLocationName,
+        currentLang
     ) {
+        val weatherDesc = selectedDay?.weatherDescriptionRu ?: uiState.report?.weather?.weatherDescriptionRu ?: "Ясно"
+        val locName = com.example.service.NotificationHelper.sanitizeLocation(uiState.selectedLocationName)
+        val waveCompass = effectiveWaveDirection?.let { AppLocale.degreesToCompass(it, currentLang) }
+            ?: uiState.report?.wave?.directionCompass
+            ?: ""
+
+        com.example.service.BackgroundSpeedTrackerService.updateMarineContext(
+            locationName = locName,
+            waveHeightMeters = effectiveWaveHeight,
+            waveDirectionCompass = waveCompass,
+            windSpeedKmH = effectiveWindSpeed,
+            temperatureC = effectiveTemperatureC,
+            weatherDesc = weatherDesc
+        )
+
         if (!uiState.settings.notificationsEnabled) return@LaunchedEffect
 
         if (bgSpeedTrackerState.isRunning) {
             // Avoid duplicate/colliding live speed notification when BackgroundSpeedTrackerService is running
             com.example.service.NotificationHelper.cancelLiveTrackingNotification(context)
         } else {
-            val weatherDesc = selectedDay?.weatherDescriptionRu ?: uiState.report?.weather?.weatherDescriptionRu ?: "Ясно"
-            val locName = com.example.service.NotificationHelper.sanitizeLocation(uiState.selectedLocationName)
             com.example.service.NotificationHelper.showOrUpdateLiveTrackingNotification(
                 context = context,
                 locationName = locName,
@@ -741,22 +768,41 @@ fun MarineMainScreen(
                                                         )
                                                     )
                                                 )
-                                                if (bgSpeedTrackerState.isRunning) {
-                                                    Spacer(modifier = Modifier.width(6.dp))
-                                                    Surface(
-                                                        shape = RoundedCornerShape(4.dp),
-                                                        color = (if (isNightRed) Color(0xFFFF5252) else Color(0xFF00E676)).copy(alpha = 0.25f),
-                                                        border = BorderStroke(0.8.dp, if (isNightRed) Color(0xFFFF5252) else Color(0xFF00E676)),
-                                                        modifier = Modifier.padding(bottom = 6.dp)
-                                                    ) {
-                                                        Text(
-                                                            text = "ФОН",
-                                                            fontSize = 8.5.sp,
-                                                            fontWeight = FontWeight.Black,
-                                                            color = if (isNightRed) Color(0xFFFF8A80) else Color(0xFF00E676),
-                                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-                                                        )
-                                                    }
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                val isBgActive = bgSpeedTrackerState.isRunning || uiState.settings.backgroundSpeedTrackingEnabled
+                                                Surface(
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    color = when {
+                                                        isNightRed && isBgActive -> Color(0xFFFF5252).copy(alpha = 0.25f)
+                                                        isBgActive -> Color(0xFF00E676).copy(alpha = 0.25f)
+                                                        else -> Color(0x9908192C)
+                                                    },
+                                                    border = BorderStroke(
+                                                        0.8.dp,
+                                                        when {
+                                                            isNightRed && isBgActive -> Color(0xFFFF5252)
+                                                            isBgActive -> Color(0xFF00E676)
+                                                            else -> Color(0xFF78909C)
+                                                        }
+                                                    ),
+                                                    modifier = Modifier
+                                                        .padding(bottom = 6.dp)
+                                                        .clickable {
+                                                            onUpdateBackgroundSpeedTracking(!uiState.settings.backgroundSpeedTrackingEnabled)
+                                                        }
+                                                        .testTag("hud_background_mode_chip")
+                                                ) {
+                                                    Text(
+                                                        text = if (isBgActive) "● ФОН" else "○ ФОН",
+                                                        fontSize = 8.5.sp,
+                                                        fontWeight = FontWeight.Black,
+                                                        color = when {
+                                                            isNightRed && isBgActive -> Color(0xFFFF8A80)
+                                                            isBgActive -> Color(0xFF00E676)
+                                                            else -> Color(0xFFB0BEC5)
+                                                        },
+                                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                                    )
                                                 }
                                             }
 
@@ -800,11 +846,18 @@ fun MarineMainScreen(
 
                                     Spacer(modifier = Modifier.height(4.dp))
 
-                                    // --- 4. КРУГЛЫШОК ВОЛНЫ НИЖЕ СКОРОСТИ (По часам и по дням) ---
+                                    // --- 4. ВОЛНЫ НИЖЕ СКОРОСТИ (Включая фоновый мониторинг волн) ---
+                                    val liveWaveVal = effectiveWaveHeight ?: bgSpeedTrackerState.waveHeightMeters
                                     val waveColor = when {
-                                        (effectiveWaveHeight ?: 0.0) >= 1.5 -> Color(0xFFFF1744) // Большие: красный
-                                        (effectiveWaveHeight ?: 0.0) >= 0.7 -> Color(0xFFFF9800) // Средние: оранжевый
-                                        else -> Color(0xFF00E676)                                // Маленькие: зелёный
+                                        (liveWaveVal ?: 0.0) >= 1.5 -> Color(0xFFFF1744) // Большие: красный
+                                        (liveWaveVal ?: 0.0) >= 0.7 -> Color(0xFFFF9800) // Средние: оранжевый
+                                        else -> Color(0xFF00E676)                        // Маленькие: зелёный
+                                    }
+                                    val waveLabelText = when {
+                                        (liveWaveVal ?: 0.0) >= 2.0 -> "Шторм"
+                                        (liveWaveVal ?: 0.0) >= 1.2 -> "Сильные"
+                                        (liveWaveVal ?: 0.0) >= 0.7 -> "Умер."
+                                        else -> "Спокойно"
                                     }
 
                                     Row(
@@ -832,12 +885,49 @@ fun MarineMainScreen(
                                                     lineHeight = 14.sp
                                                 )
                                                 Text(
-                                                    text = String.format(Locale.US, "%.1fм", effectiveWaveHeight ?: 0.5),
+                                                    text = liveWaveVal?.let { String.format(Locale.US, "%.1fм", it) } ?: "—",
                                                     fontSize = 10.sp,
                                                     fontWeight = FontWeight.Black,
                                                     color = waveColor,
                                                     lineHeight = 11.sp
                                                 )
+                                            }
+                                        }
+
+                                        Spacer(modifier = Modifier.width(6.dp))
+
+                                        // Compact wave state & background sync pill next to the wave badge
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = Color(0xD408192C),
+                                            border = BorderStroke(1.dp, waveColor.copy(alpha = 0.65f)),
+                                            modifier = Modifier
+                                                .clickable { showHourlyWavesList = !showHourlyWavesList }
+                                                .testTag("marine_wave_summary_pill")
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                            ) {
+                                                Text(
+                                                    text = if (liveWaveVal != null) {
+                                                        "Волны ${String.format(Locale.US, "%.1f", liveWaveVal)} м • $waveLabelText"
+                                                    } else {
+                                                        "Волны: загрузка..."
+                                                    },
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color.White,
+                                                    lineHeight = 12.sp
+                                                )
+                                                if (bgSpeedTrackerState.isRunning) {
+                                                    Text(
+                                                        text = "● В фоне со скоростью",
+                                                        fontSize = 8.5.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = Color(0xFF00E676),
+                                                        lineHeight = 10.sp
+                                                    )
+                                                }
                                             }
                                         }
 
@@ -1051,10 +1141,17 @@ fun MarineMainScreen(
                     )
                 }
 
-                // --- 10.1 SPEED & KNOTS DETAILS MODAL ---
+                // --- 10.1 SPEED, WAVES & KNOTS DETAILS MODAL ---
                 if (showSpeedDetailsDialog) {
+                    val dialogWaveCompass = effectiveWaveDirection?.let { AppLocale.degreesToCompass(it, currentLang) }
+                        ?: uiState.report?.wave?.directionCompass
+                        ?: bgSpeedTrackerState.waveDirectionCompass
                     SpeedDetailsDialog(
                         speedKmh = displaySpeedKmh,
+                        waveHeightMeters = effectiveWaveHeight ?: bgSpeedTrackerState.waveHeightMeters,
+                        waveDirectionCompass = dialogWaveCompass,
+                        windSpeedKmH = effectiveWindSpeed ?: bgSpeedTrackerState.windSpeedKmH,
+                        temperatureC = effectiveTemperatureC,
                         isBackgroundTrackingEnabled = uiState.settings.backgroundSpeedTrackingEnabled,
                         onToggleBackgroundTracking = onUpdateBackgroundSpeedTracking,
                         traveledMeters = displayDistanceMeters.toFloat(),
@@ -1381,6 +1478,10 @@ private fun TopAppBarSpeedChip(
 @Composable
 private fun SpeedDetailsDialog(
     speedKmh: Double,
+    waveHeightMeters: Double?,
+    waveDirectionCompass: String,
+    windSpeedKmH: Double?,
+    temperatureC: Double,
     isBackgroundTrackingEnabled: Boolean,
     onToggleBackgroundTracking: (Boolean) -> Unit,
     traveledMeters: Float,
@@ -1425,13 +1526,13 @@ private fun SpeedDetailsDialog(
                         Spacer(modifier = Modifier.width(8.dp))
                         Column {
                             Text(
-                                text = "Скорость и фоновый трекер",
+                                text = "Скорость, волны и фон",
                                 fontWeight = FontWeight.Black,
                                 fontSize = 16.sp,
                                 color = Color.White
                             )
                             Text(
-                                text = "GPS одометр & морские узлы",
+                                text = "GPS спидометр, узлы и мониторинг волн",
                                 fontSize = 11.sp,
                                 color = Color(0xFF80D8FF)
                             )
@@ -1449,7 +1550,7 @@ private fun SpeedDetailsDialog(
                     shape = CircleShape,
                     color = Color(0xFF091C31),
                     border = BorderStroke(3.dp, Color(0xFF00E5FF)),
-                    modifier = Modifier.size(150.dp)
+                    modifier = Modifier.size(146.dp)
                 ) {
                     Column(
                         modifier = Modifier.fillMaxSize(),
@@ -1491,9 +1592,57 @@ private fun SpeedDetailsDialog(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
-                // Card: Background Speed Mode Switch
+                // Waves below Speed Card
+                val waveAccent = when {
+                    (waveHeightMeters ?: 0.0) >= 1.5 -> Color(0xFFFF5252)
+                    (waveHeightMeters ?: 0.0) >= 0.7 -> Color(0xFFFFB300)
+                    else -> Color(0xFF00E676)
+                }
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF0A1F36)),
+                    border = BorderStroke(1.dp, waveAccent.copy(alpha = 0.6f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("🌊", fontSize = 18.sp)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column {
+                                Text(
+                                    text = if (waveHeightMeters != null) {
+                                        "Волны: ${String.format(Locale.US, "%.1f", waveHeightMeters)} м" +
+                                            if (waveDirectionCompass.isNotBlank()) " ($waveDirectionCompass)" else ""
+                                    } else {
+                                        "Волны: получение данных..."
+                                    },
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = waveAccent
+                                )
+                                val windStr = windSpeedKmH?.let { "💨 ${it.toInt()} км/ч • " } ?: ""
+                                val tempStr = String.format(Locale.US, "🌡️ %+.0f°C", temperatureC)
+                                Text(
+                                    text = "$windStr$tempStr",
+                                    fontSize = 11.sp,
+                                    color = Color(0xFFB0BEC5)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Card: Background Speed & Waves Mode Switch
                 Card(
                     shape = RoundedCornerShape(14.dp),
                     colors = CardDefaults.cardColors(containerColor = Color(0xFF0D2542)),
@@ -1508,17 +1657,21 @@ private fun SpeedDetailsDialog(
                         ) {
                             Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text("⚡", fontSize = 15.sp)
+                                    Text("⚡🌊", fontSize = 14.sp)
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text(
-                                        text = "Фоновый режим скорости",
+                                        text = "Фоновый режим (скорость и волны)",
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 13.sp,
                                         color = Color.White
                                     )
                                 }
                                 Text(
-                                    text = if (isBackgroundTrackingEnabled) "🟢 Отображается в шторке и на экране блокировки" else "⚪ Выключен. Нажмите для работы при выключенном экране",
+                                    text = if (isBackgroundTrackingEnabled) {
+                                        "🟢 Скорость и высота волн в шторке и на экране блокировки"
+                                    } else {
+                                        "⚪ Выключен. Включите для отслеживания при выключенном экране"
+                                    },
                                     fontSize = 10.5.sp,
                                     color = if (isBackgroundTrackingEnabled) Color(0xFF00E676) else Color(0xFF90A4AE),
                                     lineHeight = 13.sp

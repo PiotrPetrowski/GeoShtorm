@@ -1,5 +1,6 @@
 package com.example.service
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,6 +8,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.location.Location
 import android.location.LocationListener
@@ -14,22 +16,28 @@ import android.location.LocationManager
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
-import android.Manifest
-import android.content.pm.PackageManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
+import com.example.data.repository.AppSettings
+import com.example.data.repository.MarineRepository
+import com.example.data.repository.SettingsRepository
+import com.example.util.AppLanguage
+import com.example.util.LocationHelper
 import com.example.util.PrecisionMovementTracker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -44,21 +52,32 @@ data class SpeedTrackerState(
     val latitude: Double = 0.0,
     val longitude: Double = 0.0,
     val isStationary: Boolean = true,
-    val isGpsActive: Boolean = false
+    val isGpsActive: Boolean = false,
+    val waveHeightMeters: Double? = null,
+    val waveDirectionCompass: String = "",
+    val windSpeedKmH: Double? = null,
+    val temperatureC: Double? = null,
+    val weatherDesc: String = "",
+    val locationName: String = "",
+    val waveUpdatedAtMs: Long = 0L
 )
 
 /**
- * Foreground Service for continuous background GPS speed and odometer tracking.
- * Ensures uninterrupted tracking during screen lock, background navigation, and deep sleep.
+ * Foreground Service for continuous background GPS speed and live wave height monitoring.
+ * Speed always starts strictly at 0.0 km/h and rises only on verified physical movement.
  */
 class BackgroundSpeedTrackerService : Service(), LocationListener {
 
     private val serviceScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private var locationManager: LocationManager? = null
     private val movementTracker = PrecisionMovementTracker()
-    private lateinit var settingsRepo: com.example.data.repository.SettingsRepository
-    private var currentSettings = com.example.data.repository.AppSettings()
+    private lateinit var settingsRepo: SettingsRepository
+    private var locationHelper: LocationHelper? = null
+    private var marineRepository: MarineRepository? = null
+    private var currentSettings = AppSettings()
     private var lastSpeedAlarmTimeMs: Long = 0L
+    private var idleWatchdogJob: Job? = null
+    private var waveRefreshJob: Job? = null
 
     companion object {
         const val ACTION_START = "com.example.service.action.START_SPEED_TRACKING"
@@ -70,6 +89,32 @@ class BackgroundSpeedTrackerService : Service(), LocationListener {
 
         private val _trackingState = MutableStateFlow(SpeedTrackerState())
         val trackingState: StateFlow<SpeedTrackerState> = _trackingState.asStateFlow()
+
+        private val _waveContextRevision = MutableStateFlow(0L)
+
+        fun updateMarineContext(
+            locationName: String? = null,
+            waveHeightMeters: Double? = null,
+            waveDirectionCompass: String? = null,
+            windSpeedKmH: Double? = null,
+            temperatureC: Double? = null,
+            weatherDesc: String? = null
+        ) {
+            val prev = _trackingState.value
+            val next = prev.copy(
+                locationName = locationName ?: prev.locationName,
+                waveHeightMeters = waveHeightMeters ?: prev.waveHeightMeters,
+                waveDirectionCompass = waveDirectionCompass ?: prev.waveDirectionCompass,
+                windSpeedKmH = windSpeedKmH ?: prev.windSpeedKmH,
+                temperatureC = temperatureC ?: prev.temperatureC,
+                weatherDesc = weatherDesc ?: prev.weatherDesc,
+                waveUpdatedAtMs = if (waveHeightMeters != null) System.currentTimeMillis() else prev.waveUpdatedAtMs
+            )
+            if (next != prev) {
+                _trackingState.value = next
+                _waveContextRevision.value = System.currentTimeMillis()
+            }
+        }
 
         fun start(context: Context) {
             val hasFine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
@@ -116,10 +161,20 @@ class BackgroundSpeedTrackerService : Service(), LocationListener {
 
     override fun onCreate() {
         super.onCreate()
-        settingsRepo = com.example.data.repository.SettingsRepository(this)
+        settingsRepo = SettingsRepository(this)
+        locationHelper = LocationHelper(this)
+        marineRepository = MarineRepository(settingsRepo, locationHelper)
         serviceScope.launch {
             settingsRepo.settingsFlow.collect {
                 currentSettings = it
+            }
+        }
+        serviceScope.launch {
+            _waveContextRevision.collect {
+                val st = _trackingState.value
+                if (st.isRunning) {
+                    updateNotification(st.speedKmh, st.distanceMeters, st.steps)
+                }
             }
         }
         locationManager = getSystemService(Context.LOCATION_SERVICE) as? LocationManager
@@ -146,7 +201,13 @@ class BackgroundSpeedTrackerService : Service(), LocationListener {
             ACTION_RESET -> {
                 movementTracker.resetOdometer()
                 val current = _trackingState.value
-                _trackingState.value = current.copy(distanceMeters = 0.0, steps = 0, speedKmh = 0.0, knots = 0.0)
+                _trackingState.value = current.copy(
+                    distanceMeters = 0.0,
+                    steps = 0,
+                    speedKmh = 0.0,
+                    knots = 0.0,
+                    isStationary = true
+                )
                 if (current.isRunning) {
                     updateNotification(0.0, 0.0, 0)
                 }
@@ -170,8 +231,19 @@ class BackgroundSpeedTrackerService : Service(), LocationListener {
             stopSelf()
             return
         }
+
+        // Guarantee strictly 0.0 km/h whenever background speed tracking starts
+        movementTracker.resetSpeedOnly()
+        val prev = _trackingState.value
+        _trackingState.value = prev.copy(
+            isRunning = true,
+            speedKmh = 0.0,
+            knots = 0.0,
+            isStationary = true
+        )
+
         val initialNotif = buildNotification(
-            speedKmh = _trackingState.value.speedKmh,
+            speedKmh = 0.0,
             distanceMeters = _trackingState.value.distanceMeters,
             steps = _trackingState.value.steps
         )
@@ -192,10 +264,83 @@ class BackgroundSpeedTrackerService : Service(), LocationListener {
         }
 
         requestLocationUpdates()
-        _trackingState.value = _trackingState.value.copy(isRunning = true)
+        startIdleWatchdog()
+        startBackgroundWaveSyncLoop()
+    }
+
+    private fun startIdleWatchdog() {
+        idleWatchdogJob?.cancel()
+        idleWatchdogJob = serviceScope.launch {
+            while (isActive) {
+                delay(2000L)
+                if (movementTracker.decayIfIdle(4500L)) {
+                    val cur = _trackingState.value
+                    _trackingState.value = cur.copy(
+                        speedKmh = 0.0,
+                        knots = 0.0,
+                        isStationary = true
+                    )
+                    updateNotification(0.0, cur.distanceMeters, cur.steps)
+                }
+            }
+        }
+    }
+
+    private fun startBackgroundWaveSyncLoop() {
+        waveRefreshJob?.cancel()
+        waveRefreshJob = serviceScope.launch(Dispatchers.IO) {
+            delay(2500L)
+            while (isActive) {
+                val st = _trackingState.value
+                val ageMs = System.currentTimeMillis() - st.waveUpdatedAtMs
+                if (st.waveHeightMeters == null || ageMs >= 10 * 60_000L) {
+                    val lat = when {
+                        st.latitude != 0.0 -> st.latitude
+                        currentSettings.lastGpsLatitude != 0.0 -> currentSettings.lastGpsLatitude
+                        else -> currentSettings.manualLatitude
+                    }
+                    val lon = when {
+                        st.longitude != 0.0 -> st.longitude
+                        currentSettings.lastGpsLongitude != 0.0 -> currentSettings.lastGpsLongitude
+                        else -> currentSettings.manualLongitude
+                    }
+                    val locName = st.locationName.ifBlank {
+                        currentSettings.lastGpsLocationName.ifBlank { currentSettings.manualLocationName }
+                    }
+                    try {
+                        val repo = marineRepository
+                        if (repo != null && lat != 0.0 && lon != 0.0) {
+                            val res = repo.getSeaConditionReport(
+                                latitude = lat,
+                                longitude = lon,
+                                customLocationName = locName.ifBlank { null },
+                                alertThresholdMeters = currentSettings.waveThresholdMeters,
+                                customApiKey = currentSettings.customApiKey,
+                                language = AppLanguage.fromCode(currentSettings.appLanguage)
+                            )
+                            res.getOrNull()?.let { report ->
+                                updateMarineContext(
+                                    locationName = report.locationName,
+                                    waveHeightMeters = report.wave.heightMeters,
+                                    waveDirectionCompass = report.wave.directionCompass,
+                                    windSpeedKmH = report.wind.speedKmH,
+                                    temperatureC = report.weather.temperatureC,
+                                    weatherDesc = report.weather.weatherDescriptionRu
+                                )
+                            }
+                        }
+                    } catch (_: Throwable) {}
+                }
+                delay(60_000L)
+            }
+        }
     }
 
     private fun stopTracking() {
+        idleWatchdogJob?.cancel()
+        idleWatchdogJob = null
+        waveRefreshJob?.cancel()
+        waveRefreshJob = null
         try {
             locationManager?.removeUpdates(this)
         } catch (e: Exception) {
@@ -210,30 +355,19 @@ class BackgroundSpeedTrackerService : Service(), LocationListener {
             isRunning = false,
             isGpsActive = false,
             speedKmh = 0.0,
-            knots = 0.0
+            knots = 0.0,
+            isStationary = true
         )
     }
 
     private fun requestLocationUpdates() {
         try {
             locationManager?.let { lm ->
-                if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                    lm.requestLocationUpdates(
-                        LocationManager.GPS_PROVIDER,
-                        1000L,
-                        0.0f,
-                        this
-                    )
-                }
-                if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
-                    lm.requestLocationUpdates(
-                        LocationManager.NETWORK_PROVIDER,
-                        1000L,
-                        0.0f,
-                        this
-                    )
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && lm.isProviderEnabled(LocationManager.FUSED_PROVIDER)) {
+                val gpsEnabled = lm.isProviderEnabled(LocationManager.GPS_PROVIDER)
+                val fusedAvailable = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    lm.isProviderEnabled(LocationManager.FUSED_PROVIDER)
+
+                if (fusedAvailable) {
                     try {
                         lm.requestLocationUpdates(
                             LocationManager.FUSED_PROVIDER,
@@ -241,13 +375,34 @@ class BackgroundSpeedTrackerService : Service(), LocationListener {
                             0.0f,
                             this
                         )
-                    } catch (e: Exception) {}
+                    } catch (_: Exception) {}
+                } else if (gpsEnabled) {
+                    lm.requestLocationUpdates(
+                        LocationManager.GPS_PROVIDER,
+                        1000L,
+                        0.0f,
+                        this
+                    )
+                } else if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                    // Only fall back to coarse network provider when GPS is unavailable
+                    lm.requestLocationUpdates(
+                        LocationManager.NETWORK_PROVIDER,
+                        2000L,
+                        0.0f,
+                        this
+                    )
                 }
 
-                val lastGps = try { lm.getLastKnownLocation(LocationManager.GPS_PROVIDER) } catch (e: Exception) { null }
-                val lastNet = try { lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER) } catch (e: Exception) { null }
-                val initialLoc = lastGps ?: lastNet
-                initialLoc?.let { onLocationChanged(it) }
+                // Only copy last known coordinates for background wave lookup — NEVER pass stale fixes to speed tracker
+                val lastGps = try { lm.getLastKnownLocation(LocationManager.GPS_PROVIDER) } catch (_: Exception) { null }
+                val lastNet = try { lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER) } catch (_: Exception) { null }
+                val coordSeed = lastGps ?: lastNet
+                if (coordSeed != null && _trackingState.value.latitude == 0.0) {
+                    _trackingState.value = _trackingState.value.copy(
+                        latitude = coordSeed.latitude,
+                        longitude = coordSeed.longitude
+                    )
+                }
             }
         } catch (e: SecurityException) {
             // Permission missing
@@ -259,16 +414,17 @@ class BackgroundSpeedTrackerService : Service(), LocationListener {
     override fun onLocationChanged(location: Location) {
         val update = movementTracker.processLocation(location)
         val knots = update.smoothedSpeedKmh / 1.852
+        val prev = _trackingState.value
 
-        _trackingState.value = SpeedTrackerState(
+        _trackingState.value = prev.copy(
             isRunning = true,
             speedKmh = update.smoothedSpeedKmh,
             knots = knots,
             distanceMeters = update.totalTraveledMeters,
             steps = update.stepCount,
             bearing = update.bearing,
-            latitude = update.currentLatitude,
-            longitude = update.currentLongitude,
+            latitude = if (update.currentLatitude != 0.0) update.currentLatitude else prev.latitude,
+            longitude = if (update.currentLongitude != 0.0) update.currentLongitude else prev.longitude,
             isStationary = update.smoothedSpeedKmh < 0.3,
             isGpsActive = update.isGpsActive
         )
@@ -300,10 +456,10 @@ class BackgroundSpeedTrackerService : Service(), LocationListener {
             val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Фоновый трекер скорости и одометр",
+                "Фоновый режим: скорость и волны",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Отображает скорость в реальном времени, узлы и пройденный путь в фоне"
+                description = "Отображает скорость (км/ч, узлы) и высоту волн ниже скорости в шторке и на экране блокировки"
                 setShowBadge(false)
             }
             manager.createNotificationChannel(channel)
@@ -317,6 +473,7 @@ class BackgroundSpeedTrackerService : Service(), LocationListener {
     }
 
     private fun buildNotification(speedKmh: Double, distanceMeters: Double, steps: Int): Notification {
+        val state = _trackingState.value
         val knots = speedKmh / 1.852
         val speedText = String.format(Locale.US, "%.1f", speedKmh)
         val knotsText = String.format(Locale.US, "%.1f", knots)
@@ -357,14 +514,29 @@ class BackgroundSpeedTrackerService : Service(), LocationListener {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val statusText = if (speedKmh > 0.4) "В движении • Путь: $distText • Шаги: $steps" else "Стоянка • Путь: $distText • Шаги: $steps"
+        val waveLine = if (state.waveHeightMeters != null) {
+            val waveStr = String.format(Locale.US, "%.1f м", state.waveHeightMeters)
+            val dirPart = if (state.waveDirectionCompass.isNotBlank()) " (${state.waveDirectionCompass})" else ""
+            val windPart = state.windSpeedKmH?.let { " • 💨 ${it.toInt()} км/ч" } ?: ""
+            val tempPart = state.temperatureC?.let { String.format(Locale.US, " • 🌡️ %+.0f°C", it) } ?: ""
+            "🌊 Волны: $waveStr$dirPart$windPart$tempPart"
+        } else {
+            "🌊 Волны: определение... • $distText"
+        }
+
+        val motionLine = if (speedKmh > 0.3) "В движении • Путь: $distText • Шаги: $steps" else "Стоянка • Путь: $distText • Шаги: $steps"
+        val locPart = if (state.locationName.isNotBlank()) "\n📍 ${state.locationName}" else ""
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("⚡ $speedText км/ч ($knotsText узлов)")
-            .setContentText(statusText)
-            .setStyle(NotificationCompat.BigTextStyle().bigText("Текущая скорость: $speedText км/ч ($knotsText узлов)\nПройденная дистанция: $distText\nШагов: $steps\nФоновое GPS-отслеживание активно."))
+            .setContentText(waveLine)
+            .setStyle(
+                NotificationCompat.BigTextStyle()
+                    .bigText("$waveLine\n$motionLine$locPart\nФоновый мониторинг скорости и волн активен.")
+            )
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setContentIntent(contentPendingIntent)
             .addAction(0, "Сбросить путь", resetPendingIntent)
@@ -381,3 +553,4 @@ class BackgroundSpeedTrackerService : Service(), LocationListener {
 
     override fun onBind(intent: Intent?): IBinder? = null
 }
+
