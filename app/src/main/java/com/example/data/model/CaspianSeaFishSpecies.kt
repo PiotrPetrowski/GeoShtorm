@@ -1,0 +1,225 @@
+package com.example.data.model
+
+import com.example.util.AppLanguage
+
+data class CaspianFish(
+    val id: String,
+    val nameRu: String,
+    val nameEn: String,
+    val nameKa: String,
+    val latinName: String,
+    val iconEmoji: String,
+    val maxWeightKg: Double,
+    val maxLengthCm: Int,
+    val habitatRu: String,
+    val depthRu: String,
+    val bestBaitsRu: String,
+    val tackleSetupRu: String,
+    val tacticsAndTechniqueRu: String,
+    val biteCalendar: List<Int>, // 12 months (0..3)
+    val isDangerous: Boolean = false,
+    val dangerWarningRu: String? = null
+) {
+    fun getName(lang: AppLanguage): String = when (lang) {
+        AppLanguage.RUSSIAN -> nameRu
+        AppLanguage.ENGLISH -> nameEn
+        AppLanguage.GEORGIAN -> nameKa
+    }
+}
+
+object CaspianSeaFishDatabase {
+    val allCaspianFish: List<CaspianFish> = listOf(
+        CaspianFish(
+            id = "caspian_beluga",
+            nameRu = "Белуга каспийская (Царь-рыба)",
+            nameEn = "Caspian Beluga Sturgeon",
+            nameKa = "კასპიის სვია (ბელუგა)",
+            latinName = "Huso huso",
+            iconEmoji = "🦈",
+            maxWeightKg = 1000.0,
+            maxLengthCm = 420,
+            habitatRu = "Глубоководные впадины Каспийского моря, дельта и русло Волги, Урала и Куры",
+            depthRu = "10 - 80 м",
+            bestBaitsRu = "Крупный живец (вобла, сельдь, чехонь), резка свежей рыбы, пучок крупных ракушек",
+            tackleSetupRu = "Сверхмощное морское карповое или сомовое удилище, плетеный шнур 0.6-0.8 мм, кованые крючки 6/0-10/0",
+            tacticsAndTechniqueRu = "Донная ловля на глубоких ямах и бровках. Реликтовый хищник, требует мощнейшей снасти и вываживания с лодки.",
+            biteCalendar = listOf(0, 0, 1, 3, 3, 2, 2, 2, 3, 3, 1, 0)
+        ),
+        CaspianFish(
+            id = "russian_sturgeon",
+            nameRu = "Русский осётр каспийский",
+            nameEn = "Russian Sturgeon",
+            nameKa = "რუსული ზუთხი",
+            latinName = "Acipenser gueldenstaedtii",
+            iconEmoji = "🦈",
+            maxWeightKg = 115.0,
+            maxLengthCm = 230,
+            habitatRu = "Северный и Средний Каспий, песчано-ракушечные отмели, устья рек Волга и Урал",
+            depthRu = "5 - 40 м",
+            bestBaitsRu = "Сельдь пряного посола, пучок червей (выползок), вареный кальмар, резка рыбы",
+            tackleSetupRu = "Мощный морской фидер или донка, леска 0.40-0.50 мм, груз 100-150 г с грунтозацепами",
+            tacticsAndTechniqueRu = "Поиск ракушечных кос и бровок, где осётр кормится моллюсками. При поклевке делает резкие потяжки.",
+            biteCalendar = listOf(0, 0, 1, 2, 3, 3, 2, 2, 3, 2, 1, 0)
+        ),
+        CaspianFish(
+            id = "stellate_sturgeon",
+            nameRu = "Севрюга каспийская",
+            nameEn = "Starry Sturgeon / Sevruga",
+            nameKa = "ტარაღანა (სევრიუგა)",
+            latinName = "Acipenser stellatus",
+            iconEmoji = "🐟",
+            maxWeightKg = 80.0,
+            maxLengthCm = 210,
+            habitatRu = "Прибрежная полоса Каспия, песчаные и илистые грунты, нижнее течение Волги",
+            depthRu = "3 - 30 м",
+            bestBaitsRu = "Морской червь нереис, моллюски, кусочки мелкой рыбы",
+            tackleSetupRu = "Донная снасть с грузилом 80-120г, поводки из флюорокарбона 0.35 мм",
+            tacticsAndTechniqueRu = "Ловля на перепадах глубин в устьях рек и на морских косах.",
+            biteCalendar = listOf(0, 0, 1, 2, 3, 3, 2, 2, 3, 2, 0, 0)
+        ),
+        CaspianFish(
+            id = "caspian_sterlet",
+            nameRu = "Стерлядь каспийская / волжская",
+            nameEn = "Sterlet",
+            nameKa = "სტერლიადი",
+            latinName = "Acipenser ruthenus",
+            iconEmoji = "🐟",
+            maxWeightKg = 16.0,
+            maxLengthCm = 120,
+            habitatRu = "Реки Каспийского бассейна с быстрым течением и галечным дном",
+            depthRu = "2 - 15 м",
+            bestBaitsRu = "Опарыш, навозный червь, мотыль, личинки ручейника и поденки",
+            tackleSetupRu = "Фидерное удилище с мягким квивертипом, кормушка 60-100 г, тонкий поводок 0.16-0.20 мм",
+            tacticsAndTechniqueRu = "Ловля на чистых галечных перекатах ночью и в сумерках.",
+            biteCalendar = listOf(0, 0, 1, 3, 3, 3, 2, 2, 3, 2, 1, 0)
+        ),
+        CaspianFish(
+            id = "caspian_vobla",
+            nameRu = "Вобла каспийская (Знаменитая)",
+            nameEn = "Caspian Roach / Vobla",
+            nameKa = "კასპიის ვობლა",
+            latinName = "Rutilus caspicus",
+            iconEmoji = "🐟",
+            maxWeightKg = 1.0,
+            maxLengthCm = 35,
+            habitatRu = "Северный Каспий, протоки дельты Волги, ильмени и мелководные заливы",
+            depthRu = "0.5 - 6 м",
+            bestBaitsRu = "Червь, опарыш, кукуруза, тесто с анисом",
+            tackleSetupRu = "Поплавочная удочка 5-6 м, фидерная снасть с 2-3 крючками",
+            tacticsAndTechniqueRu = "Весенний ход воблы (апрель-май) — грандиозное событие. Стаи идут вдоль камыша и протоков.",
+            biteCalendar = listOf(0, 1, 2, 3, 3, 2, 1, 1, 2, 2, 1, 0)
+        ),
+        CaspianFish(
+            id = "caspian_kutum",
+            nameRu = "Кутум каспийский (Деликатес)",
+            nameEn = "Caspian Kutum / Caspian White Fish",
+            nameKa = "კუტუმი",
+            latinName = "Rutilus frisii kutum",
+            iconEmoji = "🐠",
+            maxWeightKg = 7.0,
+            maxLengthCm = 70,
+            habitatRu = "Южный и Средний Каспий, каменистые и ракушечные гряды (побережье Дагестана, Азербайджана, Ирана)",
+            depthRu = "2 - 20 м",
+            bestBaitsRu = "Мясо ракушки-сердцевидки, креветка, морской червь",
+            tackleSetupRu = "Донная снасть с прочной леской 0.30 мм, крючки с длинным цевьем для ракушки",
+            tacticsAndTechniqueRu = "Осторожная рыба с сильными глоточными зубами. Ловится на ракушечниках в утренние часы.",
+            biteCalendar = listOf(0, 1, 3, 3, 2, 1, 1, 2, 3, 3, 1, 0)
+        ),
+        CaspianFish(
+            id = "caspian_sander",
+            nameRu = "Судак морской каспийский",
+            nameEn = "Caspian Sea Zander",
+            nameKa = "კასპიის ზღვის ფარგა",
+            latinName = "Sander marinus",
+            iconEmoji = "🦈",
+            maxWeightKg = 6.0,
+            maxLengthCm = 65,
+            habitatRu = "Каменистые рифы и отмели Среднего Каспия, чистая солоноватая вода",
+            depthRu = "4 - 30 м",
+            bestBaitsRu = "Силиконовые виброхвосты и твистеры, пилькеры, узкие блесны, живец (бычок, тюлька)",
+            tackleSetupRu = "Джиговый спиннинг быстрого строя (тест 15-45г), шнур 0.14 мм, флюорокарбоновый поводок",
+            tacticsAndTechniqueRu = "Ступенчатая джиговая проводка по каменистому дну. Активен в сумерках и на рассвете.",
+            biteCalendar = listOf(1, 1, 2, 3, 2, 2, 1, 2, 3, 3, 2, 1)
+        ),
+        CaspianFish(
+            id = "caspian_barbel",
+            nameRu = "Усач каспийский",
+            nameEn = "Caspian Barbel / Bulatmai",
+            nameKa = "კასპიის წვერა",
+            latinName = "Luciobarbus capito",
+            iconEmoji = "🐟",
+            maxWeightKg = 15.0,
+            maxLengthCm = 105,
+            habitatRu = "Горные и равнинные реки, впадающие в Каспий (Кура, Терек, Самур), галечные перекаты",
+            depthRu = "1.5 - 10 м",
+            bestBaitsRu = "Пучок выползков, сыр, вареный картофель, личинки миног, мясо рака",
+            tackleSetupRu = "Тяжелый речной фидер (тест 120-180г), прочная леска 0.35 мм",
+            tacticsAndTechniqueRu = "Мощная рыба с торпедообразным телом. Клюет на самом быстром течении у дна.",
+            biteCalendar = listOf(0, 0, 1, 2, 3, 3, 3, 3, 3, 2, 1, 0)
+        ),
+        CaspianFish(
+            id = "caspian_shemaya",
+            nameRu = "Шемая каспийская / царская",
+            nameEn = "Caspian Shemaya",
+            nameKa = "კასპიის შამაია",
+            latinName = "Alburnus chalcoides",
+            iconEmoji = "🐟",
+            maxWeightKg = 0.6,
+            maxLengthCm = 35,
+            habitatRu = "Прибрежная зона Каспия и устьевые участки рек",
+            depthRu = "0.5 - 3 м",
+            bestBaitsRu = "Кузнечик, муха, опарыш, мелкий червь",
+            tackleSetupRu = "Легкая поплавочная удочка или бомбарда (сбирулино)",
+            tacticsAndTechniqueRu = "Быстрая поверхностная рыба, берет приманку влет.",
+            biteCalendar = listOf(0, 0, 2, 3, 3, 2, 2, 2, 3, 2, 0, 0)
+        ),
+        CaspianFish(
+            id = "caspian_salmon",
+            nameRu = "Кумжа каспийская / Каспийский лосось",
+            nameEn = "Caspian Salmon / Caspian Trout",
+            nameKa = "კასპიის ორაგული",
+            latinName = "Salmo trutta caspius",
+            iconEmoji = "🐠",
+            maxWeightKg = 33.0,
+            maxLengthCm = 140,
+            habitatRu = "Глубоководный Каспий, на нерест заходит в реки Кура, Самур, Терек",
+            depthRu = "3 - 50 м",
+            bestBaitsRu = "Колеблющиеся блесны (Kastmaster, Williams), воблеры-минноу, стримеры",
+            tackleSetupRu = "Лососевый спиннинг 2.7-3.0м с быстрым строем, шнур 0.18-0.22 мм",
+            tacticsAndTechniqueRu = "Твичинг воблеров и равномерная проводка блесен на струе.",
+            biteCalendar = listOf(1, 1, 2, 3, 2, 1, 1, 2, 3, 3, 2, 1)
+        ),
+        CaspianFish(
+            id = "caspian_shad",
+            nameRu = "Сельдь-черноспинка / Залом каспийский",
+            nameEn = "Caspian Shad / Kesslers Herring",
+            nameKa = "კასპიის ქაშაყი (შავზურგა)",
+            latinName = "Alosa kessleri",
+            iconEmoji = "🐟",
+            maxWeightKg = 2.2,
+            maxLengthCm = 55,
+            habitatRu = "Открытое море Каспия, весной массово поднимается по реке Волга",
+            depthRu = "1 - 15 м",
+            bestBaitsRu = "Блестящие микроблесны, силиконовые кембрики, мушки, мелкие виброхвосты",
+            tackleSetupRu = "Спининг со снастью «резинка» или гирляндой из блесен (самодур)",
+            tacticsAndTechniqueRu = "Ловля на ходу стаи в мае-июне. Чрезвычайно бойкая и жирная сельдь.",
+            biteCalendar = listOf(0, 0, 1, 3, 3, 2, 1, 1, 2, 1, 0, 0)
+        ),
+        CaspianFish(
+            id = "caspian_asp",
+            nameRu = "Жерех каспийский / Красногубый",
+            nameEn = "Caspian Asp",
+            nameKa = "კასპიის ჭერეხი",
+            latinName = "Aspius aspius taeniatus",
+            iconEmoji = "🦈",
+            maxWeightKg = 10.0,
+            maxLengthCm = 90,
+            habitatRu = "Широкие протоки, перекаты и раскаты дельты Волги, авандельта Каспия",
+            depthRu = "0.5 - 4 м",
+            bestBaitsRu = "Кастмастер, тейл-спиннеры, попперы, волкеры, узкие пилькеры",
+            tackleSetupRu = "Дальнобойный спиннинг 2.7-3.0м (тест 10-35г), скоростная катушка",
+            tacticsAndTechniqueRu = "Ловля по всплескам («жереховым котлам») на сверхдальней дистанции.",
+            biteCalendar = listOf(0, 1, 2, 3, 3, 3, 3, 3, 3, 2, 1, 0)
+        )
+    )
+}

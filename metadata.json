@@ -1,0 +1,6 @@
+{
+  "name": "GeoShtorm",
+  "description": "Морской прогноз погоды и волн: визуальный цветной слой высоты волн (зелёный/жёлтый/красный), точные синие маршруты по дорогам и экспертный ИИ-чат-бот по морской метеорологии",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
